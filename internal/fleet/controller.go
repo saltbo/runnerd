@@ -112,17 +112,25 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		var keep []Slot
 		for _, s := range list {
 			age := now.Sub(s.AssignedAt)
+			var reason string
 			switch {
 			case surplus > 0 && age > c.policy.Grace:
-				surplus--
-				errs = append(errs, c.retire(ctx, s, "unneeded"))
-				total--
+				reason = "unneeded"
 			case s.Running && age > c.policy.Stuck && snap.Queued[repo] > 0:
-				errs = append(errs, c.retire(ctx, s, "stuck"))
-				total--
-			default:
-				keep = append(keep, s)
+				reason = "stuck"
 			}
+			if reason != "" {
+				retired, err := c.retireIdle(ctx, s, reason)
+				errs = append(errs, err)
+				if retired {
+					if reason == "unneeded" {
+						surplus--
+					}
+					total--
+					continue
+				}
+			}
+			keep = append(keep, s)
 		}
 		idle[repo] = keep
 	}
@@ -173,12 +181,20 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 	// their repository's queue, primed ones among them: a job waiting now
 	// comes before one that may come.
 	for _, repo := range sortedKeys(idle) {
+		var keep []Slot
 		for c.policy.Max-total < len(unmet) && len(idle[repo]) > snap.Queued[repo] {
 			last := len(idle[repo]) - 1
-			errs = append(errs, c.retire(ctx, idle[repo][last], "yielded"))
+			s := idle[repo][last]
 			idle[repo] = idle[repo][:last]
-			total--
+			retired, err := c.retireIdle(ctx, s, "yielded")
+			errs = append(errs, err)
+			if retired {
+				total--
+			} else {
+				keep = append(keep, s)
+			}
 		}
+		idle[repo] = append(idle[repo], keep...)
 	}
 
 	// Launch slots for what the warm ones could not cover, assigned at once.
@@ -243,6 +259,21 @@ func (c *Controller) assign(ctx context.Context, slotID string, repo Repo, warm 
 	}
 	c.rec.Assigned(repo, warm)
 	return nil
+}
+
+// retireIdle retires an assigned slot the fleet believes idle, unless GitHub
+// says its runner is running a job: the fleet's view of running jobs is
+// rebuilt after a restart and can lag behind, and stopping a busy runner kills
+// its job.
+func (c *Controller) retireIdle(ctx context.Context, s Slot, reason string) (bool, error) {
+	busy, err := c.registry.RunnerBusy(ctx, s.Repo, s.RunnerID)
+	if err != nil {
+		return false, fmt.Errorf("checking runner %s of %s before retiring it: %w", s.RunnerName, s.Repo, err)
+	}
+	if busy {
+		return false, nil
+	}
+	return true, c.retire(ctx, s, reason)
 }
 
 func (c *Controller) retire(ctx context.Context, s Slot, reason string) error {

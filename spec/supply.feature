@@ -87,3 +87,11 @@ Feature: Runner supply
     When jobs are queued in saltbo/keel that the other runners cannot take
     Then the runner waiting for saltbo/wordkith is stopped and unregistered
     And its place goes to a runner for saltbo/keel
+
+  @S14
+  Scenario: A runner running a job is never stopped
+    Given a runner for saltbo/keel is running a job
+    And the fleet has restarted and has not yet seen that job
+    When the runner looks unneeded or stuck
+    Then GitHub is asked whether the runner is busy
+    And the runner keeps running

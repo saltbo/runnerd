@@ -387,3 +387,30 @@ func TestSupply_S13_WaitingRunnerYieldsToQueuedJobWhenFull(t *testing.T) {
 		t.Fatalf("want all 4 slots for keel within the maximum, got %d of %d", keelSlots, len(all))
 	}
 }
+
+func TestSupply_S14_BusyRunnerIsNeverStopped(t *testing.T) {
+	w := newWorld(t)
+	w.readyWarmPool()
+	w.queue(keel, "self-hosted")
+	w.reconcile()
+	_, assigned := w.slots()
+	busy := assigned[0]
+	w.registry.Busy[busy.RunnerID] = true
+
+	// A restarted fleet knows nothing of the running job yet.
+	w.demand = fleet.NewDemand([]string{"self-hosted", "linux"}, w.clock)
+	n := 100
+	w.ctrl = fleet.NewController(fleet.Policy{Labels: []string{"self-hosted", "linux"}, Warm: 2, Max: 4,
+		Grace: 30 * time.Second, Stuck: 5 * time.Minute},
+		w.demand, w.platform, w.registry, w.clock, func() string { n++; return fmt.Sprintf("r%d", n) }, fleettest.Recorder{})
+	w.queue(keel, "self-hosted") // another job, which makes the old runner look stuck too
+	w.clock.Advance(10 * time.Minute)
+	w.platform.PlaceAll()
+	w.reconcile()
+	if _, ok := w.platform.Get(busy.ID); !ok {
+		t.Fatal("a runner running a job was stopped")
+	}
+	if containsInt(w.registry.Deleted, busy.RunnerID) {
+		t.Fatal("a runner running a job was unregistered")
+	}
+}

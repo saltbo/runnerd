@@ -134,6 +134,24 @@ func (a *App) DeleteRunner(ctx context.Context, repo fleet.Repo, id int64) error
 	return err
 }
 
+// RunnerBusy says whether a runner is running a job; a runner that is gone is
+// not.
+func (a *App) RunnerBusy(ctx context.Context, repo fleet.Repo, id int64) (bool, error) {
+	c, err := a.clientFor(ctx, repo.Owner)
+	if err != nil {
+		return false, err
+	}
+	r, _, err := c.Actions.GetRunner(ctx, repo.Owner, repo.Name, id)
+	var e *gh.ErrorResponse
+	if errors.As(err, &e) && e.Response != nil && e.Response.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return r.GetBusy(), nil
+}
+
 // RepoInfo is a repository the App can see.
 type RepoInfo struct {
 	Repo     fleet.Repo

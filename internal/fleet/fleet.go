@@ -113,6 +113,9 @@ type Registry interface {
 	NewRunner(ctx context.Context, repo Repo, name string, labels []string) (id int64, jitConfig string, err error)
 	// DeleteRunner removes a runner that never took a job.
 	DeleteRunner(ctx context.Context, repo Repo, id int64) error
+	// RunnerBusy says whether a runner is running a job. A runner GitHub no
+	// longer knows is not busy.
+	RunnerBusy(ctx context.Context, repo Repo, id int64) (bool, error)
 }
 
 // Clock is the time source, injected so tests control it.

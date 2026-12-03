@@ -117,9 +117,19 @@ type Registry struct {
 	Runners map[int64]fleet.Repo
 	Labels  []string
 	Deleted []int64
+	// Busy marks runners that run a job.
+	Busy map[int64]bool
 }
 
-func NewRegistry() *Registry { return &Registry{Runners: map[int64]fleet.Repo{}} }
+func NewRegistry() *Registry {
+	return &Registry{Runners: map[int64]fleet.Repo{}, Busy: map[int64]bool{}}
+}
+
+func (r *Registry) RunnerBusy(_ context.Context, _ fleet.Repo, id int64) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.Busy[id], nil
+}
 
 func (r *Registry) NewRunner(_ context.Context, repo fleet.Repo, name string, labels []string) (int64, string, error) {
 	r.mu.Lock()
