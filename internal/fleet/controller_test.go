@@ -327,3 +327,27 @@ func TestSupply_S11_QuietRepositoryGivesItsRunnerBack(t *testing.T) {
 		t.Fatal("the waiting runner was not unregistered")
 	}
 }
+
+func TestSupply_S12_EndedSlotUnregistersItsRunner(t *testing.T) {
+	w := newWorld(t)
+	w.readyWarmPool()
+	w.queue(keel, "self-hosted")
+	w.reconcile()
+	_, assigned := w.slots()
+	if len(assigned) != 1 {
+		t.Fatalf("want one runner for keel, got %d", len(assigned))
+	}
+	gone := assigned[0]
+
+	w.platform.End(gone.ID)
+	w.reconcile()
+	if _, ok := w.platform.Get(gone.ID); ok {
+		t.Fatal("the ended slot was not retired")
+	}
+	if !containsInt(w.registry.Deleted, gone.RunnerID) {
+		t.Fatal("the ended slot's runner is still registered")
+	}
+	if _, assigned = w.slots(); len(assigned) != 1 || assigned[0].ID == gone.ID {
+		t.Fatalf("keel's queued job should get another runner, got %+v", assigned)
+	}
+}

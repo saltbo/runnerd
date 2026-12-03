@@ -73,3 +73,10 @@ Feature: Runner supply
     Given saltbo/keel has a runner waiting for it
     When 15 minutes pass without a job in saltbo/keel
     Then the waiting runner is stopped and unregistered
+
+  @S12
+  Scenario: A slot that ends outside the fleet gives up its registration
+    Given a runner was made for a job in saltbo/keel
+    When its slot stops without the fleet, before taking the job
+    Then the runner is unregistered
+    And a new runner is made for the job

@@ -70,6 +70,10 @@ type Slot struct {
 	// Running is true once the platform has placed the slot and its waiter
 	// runs, so an assignment reaches a runner within seconds.
 	Running bool
+	// Ended is true when the slot's workload stopped, for whatever reason, and
+	// the platform still holds its assignment. Its runner may still be
+	// registered and is unregistered when the slot is retired.
+	Ended bool
 }
 
 // Assignment is what a slot needs to become a runner for one repository.
@@ -83,7 +87,8 @@ type Assignment struct {
 
 // Platform runs slots. The Nomad adapter implements it.
 type Platform interface {
-	// Slots lists every slot that has not finished.
+	// Slots lists every slot that has not finished, and every ended slot whose
+	// assignment has not been retired.
 	Slots(ctx context.Context) ([]Slot, error)
 	// Launch starts a new warm slot and returns its id.
 	Launch(ctx context.Context) (string, error)

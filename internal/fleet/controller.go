@@ -72,7 +72,17 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 	var warmRunning, warmPending []Slot
 	idle := map[Repo][]Slot{} // assigned, without a job yet
 	busy := 0
+	var live []Slot
 	for _, s := range slots {
+		if s.Ended {
+			// A slot can end without the fleet: it ran its job, failed, or was
+			// stopped on the platform. Its runner never takes another job.
+			errs = append(errs, c.retire(ctx, s, "ended"))
+			continue
+		}
+		live = append(live, s)
+	}
+	for _, s := range live {
 		switch {
 		case s.State == SlotAssigned && snap.Running[s.RunnerName]:
 			busy++
@@ -84,7 +94,7 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 			warmPending = append(warmPending, s)
 		}
 	}
-	total := len(slots)
+	total := len(live)
 
 	hot := c.hotRepos(snap, now)
 	primed := func(r Repo) int {

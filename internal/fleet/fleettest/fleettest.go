@@ -86,6 +86,16 @@ func (p *Platform) PlaceAll() {
 	}
 }
 
+// End stops a slot's workload the way a platform would on its own, keeping
+// its assignment.
+func (p *Platform) End(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if s, ok := p.slots[id]; ok {
+		s.Ended, s.Running = true, false
+	}
+}
+
 // Finish removes a slot whose runner ran its job and exited.
 func (p *Platform) Finish(id string) { p.mu.Lock(); delete(p.slots, id); p.mu.Unlock() }
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,8 +48,8 @@ type Platform struct {
 	reported sync.Map // allocation id -> struct{}
 }
 
-// Slots lists the dispatched slots that have not finished, and forgets the
-// assignments of those that have.
+// Slots lists the dispatched slots that have not finished, and as ended the
+// slots that stopped, or were purged, while their assignment remains.
 func (p *Platform) Slots(ctx context.Context) ([]fleet.Slot, error) {
 	q := (&api.QueryOptions{Prefix: dispatchPrefix}).WithContext(ctx)
 	jobs, _, err := p.Client.Jobs().List(q)
@@ -83,32 +84,38 @@ func (p *Platform) Slots(ctx context.Context) ([]fleet.Slot, error) {
 	}
 
 	var out []fleet.Slot
-	live := map[string]bool{}
-	for _, j := range jobs {
-		if j.Status == "dead" {
-			continue
+	seen := map[string]bool{}
+	add := func(id string, s fleet.Slot) error {
+		path := SlotPath(id)
+		seen[path] = true
+		if !assigned[path] {
+			if !s.Ended {
+				out = append(out, s)
+			}
+			return nil
 		}
-		path := SlotPath(j.ID)
-		live[path] = true
-		s := fleet.Slot{ID: j.ID, State: fleet.SlotWarm, Running: running[j.ID], CreatedAt: time.Unix(0, j.SubmitTime)}
-		if assigned[path] {
-			items, _, err := p.Client.Variables().GetVariableItems(path, (&api.QueryOptions{}).WithContext(ctx))
-			if err != nil {
-				return nil, fmt.Errorf("reading the assignment of %s: %w", j.ID, err)
-			}
-			if err := fillAssignment(&s, items); err != nil {
-				return nil, fmt.Errorf("slot %s: %w", j.ID, err)
-			}
+		items, _, err := p.Client.Variables().GetVariableItems(path, (&api.QueryOptions{}).WithContext(ctx))
+		if err != nil {
+			return fmt.Errorf("reading the assignment of %s: %w", id, err)
+		}
+		if err := fillAssignment(&s, items); err != nil && !s.Ended {
+			return fmt.Errorf("slot %s: %w", id, err)
 		}
 		out = append(out, s)
+		return nil
 	}
 
 	var errs []error
+	for _, j := range jobs {
+		s := fleet.Slot{ID: j.ID, State: fleet.SlotWarm, Running: running[j.ID],
+			CreatedAt: time.Unix(0, j.SubmitTime), Ended: j.Status == "dead"}
+		errs = append(errs, add(j.ID, s))
+	}
+	// An assignment whose job is gone altogether, purged or collected.
 	for path := range assigned {
-		if !live[path] {
-			if _, err := p.Client.Variables().Delete(path, (&api.WriteOptions{}).WithContext(ctx)); err != nil {
-				errs = append(errs, fmt.Errorf("forgetting %s: %w", path, err))
-			}
+		if !seen[path] {
+			id := RunnerJob + "/" + strings.TrimPrefix(path, slotsPath)
+			errs = append(errs, add(id, fleet.Slot{ID: id, State: fleet.SlotWarm, Ended: true}))
 		}
 	}
 	return out, errors.Join(errs...)
@@ -170,14 +177,19 @@ func (p *Platform) Assign(ctx context.Context, slotID string, a fleet.Assignment
 	return err
 }
 
-// Retire stops a slot and removes its assignment.
+// Retire stops a slot, if it still runs, and removes its assignment.
 func (p *Platform) Retire(ctx context.Context, slotID string) error {
 	_, _, err := p.Client.Jobs().Deregister(slotID, true, (&api.WriteOptions{}).WithContext(ctx))
-	if err != nil {
+	if err != nil && !notFound(err) {
 		return fmt.Errorf("stopping %s: %w", slotID, err)
 	}
 	if _, err := p.Client.Variables().Delete(SlotPath(slotID), (&api.WriteOptions{}).WithContext(ctx)); err != nil {
 		return fmt.Errorf("forgetting %s: %w", slotID, err)
 	}
 	return nil
+}
+
+func notFound(err error) bool {
+	var ue api.UnexpectedResponseError
+	return errors.As(err, &ue) && ue.StatusCode() == http.StatusNotFound
 }
