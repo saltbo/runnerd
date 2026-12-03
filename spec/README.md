@@ -9,9 +9,9 @@ demand, per job, with no per-repository setup, and keeps a few started ahead so
 a job is picked up within seconds.
 
 It does not manage machines, build runner images, serve a web console, or keep
-a database. Machines are Nomad clients, runners use the official
-`actions-runner` image, configuration is environment variables, and all state is
-read back from GitHub and Nomad.
+a database. Machines are Nomad clients, runners use a published runner image
+that carries what GitHub's hosted image has, configuration is environment
+variables, and all state is read back from GitHub and Nomad.
 
 | Feature | Behavior |
 | --- | --- |

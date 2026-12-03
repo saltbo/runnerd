@@ -10,9 +10,10 @@ runnerd receives the App's `workflow_job` events and polls the App's
 repositories as a safety net. For each queued job whose `runs-on` labels are
 all among `RUNNER_LABELS`, it registers a just-in-time runner in that
 repository and hands it to a slot: a dispatched instance of the parameterized
-Nomad job `gh-runner`, which runs the official `actions-runner` image next to
-its own Docker daemon. A few slots are started ahead of demand, so handing one
-out takes as long as starting the runner process.
+Nomad job `gh-runner`, which runs the runner next to its own Docker daemon. A
+few slots are started ahead of demand, so handing one out takes as long as
+starting the runner process, and a repository that ran a job recently keeps
+one runner registered and listening, so its next job starts at once.
 
 ## Running it
 
