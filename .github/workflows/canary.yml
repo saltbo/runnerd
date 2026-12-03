@@ -1,0 +1,34 @@
+# Runs on the fleet itself: the live check after a deploy. Manual only, so no
+# fork can start it on a self-hosted runner.
+name: Canary
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plain:
+    runs-on: runnerd
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go version && docker version --format '{{.Server.Version}}'
+
+  container:
+    runs-on: runnerd
+    container: node:24-alpine
+    steps:
+      - uses: actions/checkout@v7
+      - run: node --version && test -f go.mod
+
+  services:
+    runs-on: runnerd
+    services:
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+    steps:
+      - run: timeout 20 bash -c 'until (exec 3<>/dev/tcp/127.0.0.1/6379) 2>/dev/null; do sleep 0.5; done' && echo redis reachable
