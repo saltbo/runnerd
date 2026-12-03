@@ -31,7 +31,7 @@ type Policy struct {
 
 // Recorder receives what the controller did, for metrics.
 type Recorder interface {
-	Assigned(repo Repo, warm bool)
+	Assigned(repo Repo)
 	Launched()
 	Retired(reason string)
 	Slots(warmRunning, warmPending, assigned, busy int)
@@ -135,27 +135,28 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		idle[repo] = keep
 	}
 
-	// Give each repository a runner for every queued job it has no runner for.
+	// Give each repository a running slot for every queued job it has no
+	// runner for. A slot is handed out only once its waiter runs, because its
+	// assignment is sealed to a key the waiter makes; slots still starting
+	// cover the rest and are handed out on a later pass.
+	starting := len(warmPending)
 	var unmet []Repo
 	for _, repo := range sortedRepos(snap.Queued) {
 		for need := snap.Queued[repo] - len(idle[repo]); need > 0; need-- {
-			var s Slot
-			warm := true
 			switch {
 			case len(warmRunning) > 0:
+				var s Slot
 				s, warmRunning = warmRunning[0], warmRunning[1:]
-			case len(warmPending) > 0:
-				s, warmPending = warmPending[0], warmPending[1:]
-				warm = false
+				if err := c.assign(ctx, s, repo); err != nil {
+					errs = append(errs, err)
+					continue
+				}
+				idle[repo] = append(idle[repo], s)
+			case starting > 0:
+				starting--
 			default:
 				unmet = append(unmet, repo)
-				continue
 			}
-			if err := c.assign(ctx, s.ID, repo, warm); err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			idle[repo] = append(idle[repo], s)
 		}
 	}
 
@@ -170,7 +171,7 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		}
 		var s Slot
 		s, warmRunning = warmRunning[0], warmRunning[1:]
-		if err := c.assign(ctx, s.ID, repo, true); err != nil {
+		if err := c.assign(ctx, s, repo); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -197,23 +198,22 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		idle[repo] = append(idle[repo], keep...)
 	}
 
-	// Launch slots for what the warm ones could not cover, assigned at once.
-	for _, repo := range unmet {
+	// Launch slots for what the others cannot cover.
+	for range unmet {
 		if total >= c.policy.Max {
 			break
 		}
-		id, err := c.platform.Launch(ctx)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("launching a slot for %s: %w", repo, err))
+		if _, err := c.platform.Launch(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("launching a slot: %w", err))
 			break
 		}
 		total++
 		c.rec.Launched()
-		errs = append(errs, c.assign(ctx, id, repo, false))
 	}
 
-	// Keep the warm pool at its size.
-	warm := len(warmRunning) + len(warmPending)
+	// Keep the warm pool at its size: running slots nobody took, and starting
+	// ones no queued job waits for.
+	warm := len(warmRunning) + starting
 	for ; warm < c.policy.Warm && total < c.policy.Max; warm++ {
 		if _, err := c.platform.Launch(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("launching a warm slot: %w", err))
@@ -221,18 +221,20 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		}
 		total++
 		c.rec.Launched()
-		warmPending = append(warmPending, Slot{})
 	}
-	// Shrink it when it is larger, pending slots first: they hold no capacity
-	// yet, and a running one is the faster to hand out.
+	// Shrink it when it is larger, starting slots first: they hold no
+	// capacity yet, and a running one is the faster to hand out.
 	for excess := warm - c.policy.Warm; excess > 0; excess-- {
 		var s Slot
-		if len(warmPending) > 0 && warmPending[0].ID != "" {
-			s, warmPending = warmPending[0], warmPending[1:]
-		} else if len(warmRunning) > 0 {
+		switch {
+		case starting > 0:
+			s, warmPending = warmPending[len(warmPending)-1], warmPending[:len(warmPending)-1]
+			starting--
+		case len(warmRunning) > 0:
 			s, warmRunning = warmRunning[0], warmRunning[1:]
-		} else {
-			break
+		default:
+			excess = 0
+			continue
 		}
 		errs = append(errs, c.retire(ctx, s, "surplus"))
 	}
@@ -245,19 +247,19 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (c *Controller) assign(ctx context.Context, slotID string, repo Repo, warm bool) error {
+func (c *Controller) assign(ctx context.Context, s Slot, repo Repo) error {
 	name := RunnerPrefix + c.names()
 	id, jit, err := c.registry.NewRunner(ctx, repo, name, c.policy.Labels)
 	if err != nil {
 		return fmt.Errorf("registering a runner for %s: %w", repo, err)
 	}
 	a := Assignment{Repo: repo, RunnerName: name, RunnerID: id, JITConfig: jit, AssignedAt: c.clock.Now()}
-	if err := c.platform.Assign(ctx, slotID, a); err != nil {
+	if err := c.platform.Assign(ctx, s.ID, a); err != nil {
 		// The registration is useless without a slot to run it.
-		return errors.Join(fmt.Errorf("assigning slot %s to %s: %w", slotID, repo, err),
+		return errors.Join(fmt.Errorf("assigning slot %s to %s: %w", s.ID, repo, err),
 			c.registry.DeleteRunner(ctx, repo, id))
 	}
-	c.rec.Assigned(repo, warm)
+	c.rec.Assigned(repo)
 	return nil
 }
 

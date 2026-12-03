@@ -153,6 +153,9 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// Reach slots' files through the servers, never by dialing a node: a CI
+	// node outside the cluster's trust accepts nothing from runnerd.
+	api.ClientConnTimeout = time.Millisecond
 	nc, err := api.NewClient(api.DefaultConfig())
 	if err != nil {
 		return fmt.Errorf("nomad client: %w", err)
@@ -241,7 +244,11 @@ func slot(ctx context.Context, file string) error {
 	if err != nil {
 		return fmt.Errorf("nomad client: %w", err)
 	}
-	jit, err := nomad.WaitForAssignment(ctx, nc, id)
+	dir := os.Getenv("NOMAD_TASK_DIR")
+	if dir == "" {
+		return errors.New("NOMAD_TASK_DIR is not set: runnerd slot runs inside a dispatched slot")
+	}
+	jit, err := nomad.WaitForAssignment(ctx, nc, id, dir)
 	if err != nil {
 		return err
 	}

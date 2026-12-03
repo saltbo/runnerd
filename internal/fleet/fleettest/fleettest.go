@@ -151,7 +151,7 @@ func (r *Registry) DeleteRunner(_ context.Context, _ fleet.Repo, id int64) error
 // Recorder discards everything.
 type Recorder struct{}
 
-func (Recorder) Assigned(fleet.Repo, bool) {}
-func (Recorder) Launched()                 {}
-func (Recorder) Retired(string)            {}
-func (Recorder) Slots(int, int, int, int)  {}
+func (Recorder) Assigned(fleet.Repo)      {}
+func (Recorder) Launched()                {}
+func (Recorder) Retired(string)           {}
+func (Recorder) Slots(int, int, int, int) {}

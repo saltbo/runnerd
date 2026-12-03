@@ -17,3 +17,4 @@ variables, and all state is read back from GitHub and Nomad.
 | --- | --- |
 | [supply.feature](supply.feature) | How many runners exist and which repository each serves |
 | [webhook.feature](webhook.feature) | How job events reach the fleet |
+| [isolation.feature](isolation.feature) | What one slot can learn about another |

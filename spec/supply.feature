@@ -16,7 +16,8 @@ Feature: Runner supply
   Scenario: Without a warm runner a new one is started for the job
     Given no warm runner is ready
     When a job asking for "self-hosted" is queued in saltbo/keel
-    Then a new runner for saltbo/keel is started
+    Then a new slot is started, with no runner registered for it yet
+    And once it runs it becomes a runner for saltbo/keel
 
   @S3
   Scenario: The warm pool is refilled after a runner is used

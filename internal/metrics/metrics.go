@@ -9,7 +9,7 @@ import (
 
 // Metrics records the fleet's work. It implements fleet.Recorder.
 type Metrics struct {
-	assigned  *prometheus.CounterVec
+	assigned  prometheus.Counter
 	launched  prometheus.Counter
 	retired   *prometheus.CounterVec
 	slots     *prometheus.GaugeVec
@@ -22,9 +22,9 @@ type Metrics struct {
 // New registers the metrics with reg.
 func New(reg prometheus.Registerer) *Metrics {
 	m := &Metrics{
-		assigned: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "runnerd_assignments_total", Help: "Runners handed to a repository, by whether the slot was already running.",
-		}, []string{"slot"}),
+		assigned: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "runnerd_assignments_total", Help: "Runners handed to a repository.",
+		}),
 		launched: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "runnerd_launches_total", Help: "Slots dispatched.",
 		}),
@@ -53,13 +53,7 @@ func New(reg prometheus.Registerer) *Metrics {
 	return m
 }
 
-func (m *Metrics) Assigned(_ fleet.Repo, warm bool) {
-	if warm {
-		m.assigned.WithLabelValues("running").Inc()
-	} else {
-		m.assigned.WithLabelValues("pending").Inc()
-	}
-}
+func (m *Metrics) Assigned(fleet.Repo) { m.assigned.Inc() }
 
 func (m *Metrics) Launched() { m.launched.Inc() }
 

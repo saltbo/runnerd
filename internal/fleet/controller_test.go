@@ -106,8 +106,15 @@ func TestSupply_S2_NoWarmRunnerStartsNewOne(t *testing.T) {
 	w.reconcile()
 
 	warm, assigned := w.slots()
+	if len(warm) != 1 || len(assigned) != 0 || len(w.registry.Runners) != 0 {
+		t.Fatalf("want one new slot, not yet handed out nor registered, got warm=%v assigned=%v", warm, assigned)
+	}
+
+	w.platform.PlaceAll()
+	w.reconcile()
+	warm, assigned = w.slots()
 	if len(assigned) != 1 || assigned[0].Repo != keel || len(warm) != 0 {
-		t.Fatalf("want exactly one new runner for keel, got warm=%v assigned=%v", warm, assigned)
+		t.Fatalf("once it runs, want it to be keel's runner, got warm=%v assigned=%v", warm, assigned)
 	}
 }
 
@@ -369,6 +376,8 @@ func TestSupply_S13_WaitingRunnerYieldsToQueuedJobWhenFull(t *testing.T) {
 	for range 4 {
 		w.queue(keel, "self-hosted")
 	}
+	w.reconcile()
+	w.platform.PlaceAll()
 	w.reconcile()
 	if _, ok := w.platform.Get(primed.ID); ok {
 		t.Fatal("the runner primed for wordkith still holds a slot while keel's jobs wait")

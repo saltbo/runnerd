@@ -14,5 +14,12 @@ is never assigned twice. The slot reads it through the Nomad task API, so it
 needs no network route to runnerd, and a node outside the private network only
 reaches the Nomad servers.
 
+Nomad gives a dispatched job its parent's workload identity, so every slot can
+read every assignment. The runner configuration is therefore sealed to a key
+pair the slot's waiter makes and keeps in memory. The waiter leaves the public
+key in its own task directory, and runnerd reads it through the allocation file
+API, so no other slot can substitute its own. A slot is handed out only once its
+waiter runs, and no runner is registered for a slot that is still starting.
+
 runnerd binds to Nomad and nothing else: a machine joins the fleet by joining
 the cluster as a client in the runner job's constraints.
