@@ -28,6 +28,8 @@ type Poller struct {
 	Log    *slog.Logger
 	// Polled is called after each poll, so the controller can act on it.
 	Polled func()
+	// ServePublic polls public repositories too; see Webhook.ServePublic.
+	ServePublic bool
 
 	mu  sync.Mutex
 	hot map[fleet.Repo]time.Time // until when a repository is hot
@@ -78,6 +80,9 @@ func (p *Poller) sweep(ctx context.Context) {
 			continue
 		}
 		for _, r := range repos {
+			if !r.Private && !p.ServePublic {
+				continue
+			}
 			all = append(all, r.Repo)
 			if now.Sub(r.PushedAt) < hotFor {
 				p.mu.Lock()

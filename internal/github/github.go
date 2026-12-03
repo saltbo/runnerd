@@ -155,6 +155,7 @@ func (a *App) RunnerBusy(ctx context.Context, repo fleet.Repo, id int64) (bool, 
 // RepoInfo is a repository the App can see.
 type RepoInfo struct {
 	Repo     fleet.Repo
+	Private  bool
 	PushedAt time.Time
 }
 
@@ -174,6 +175,7 @@ func (a *App) Repos(ctx context.Context, inst Installation) ([]RepoInfo, error) 
 		}
 		out = append(out, RepoInfo{
 			Repo:     fleet.Repo{Owner: r.GetOwner().GetLogin(), Name: r.GetName()},
+			Private:  r.GetPrivate(),
 			PushedAt: r.GetPushedAt().Time,
 		})
 	}

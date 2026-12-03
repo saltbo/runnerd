@@ -21,7 +21,7 @@ const queuedEvent = `{
   "action": "queued",
   "workflow_job": {"id": 99, "run_id": 1, "status": "queued", "labels": ["self-hosted"],
     "created_at": "2026-12-03T00:00:00Z"},
-  "repository": {"name": "keel", "owner": {"login": "saltbo"}}
+  "repository": {"name": "keel", "private": true, "owner": {"login": "saltbo"}}
 }`
 
 func post(t *testing.T, h http.Handler, body, secret string) *httptest.ResponseRecorder {
@@ -61,5 +61,16 @@ func TestWebhook_W2_QueuedEventBecomesDemand(t *testing.T) {
 	}
 	if n := d.Snapshot().Queued[fleet.Repo{Owner: "saltbo", Name: "keel"}]; n != 1 {
 		t.Fatalf("want 1 queued job for saltbo/keel, got %d", n)
+	}
+}
+
+func TestWebhook_W3_PublicRepositoryLeftToHostedRunners(t *testing.T) {
+	h, d := newHook()
+	public := strings.Replace(queuedEvent, `"private": true`, `"private": false`, 1)
+	if w := post(t, h, public, "s3cret"); w.Code != http.StatusNoContent {
+		t.Fatalf("want 204, got %d", w.Code)
+	}
+	if n := d.Snapshot().Queued[fleet.Repo{Owner: "saltbo", Name: "keel"}]; n != 0 {
+		t.Fatalf("a public repository's job became demand: %d queued", n)
 	}
 }

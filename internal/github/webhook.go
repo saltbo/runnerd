@@ -13,6 +13,9 @@ import (
 // against the webhook secret; others are acknowledged and dropped.
 type Webhook struct {
 	Secret []byte
+	// ServePublic admits jobs of public repositories, whose pull requests can
+	// come from anyone. Without it only private repositories are served.
+	ServePublic bool
 	// OnJob is called with each workflow job event's job.
 	OnJob func(fleet.Job)
 	Log   *slog.Logger
@@ -32,6 +35,10 @@ func (h *Webhook) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	e, ok := event.(*gh.WorkflowJobEvent)
 	if !ok {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if !e.GetRepo().GetPrivate() && !h.ServePublic {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}

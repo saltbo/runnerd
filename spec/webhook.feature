@@ -11,3 +11,9 @@ Feature: Workflow job events
   Scenario: A queued job event becomes demand at once
     When a signed event says a job asking for "self-hosted" is queued in saltbo/keel
     Then the fleet counts one queued job for saltbo/keel
+
+  @W3
+  Scenario: A job in a public repository is left to GitHub's hosted runners
+    Given the fleet is not told to serve public repositories
+    When a signed event says a job asking for "self-hosted" is queued in a public repository
+    Then the fleet counts no job for it

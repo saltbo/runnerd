@@ -39,6 +39,7 @@ runnerd runs as a Nomad service with workload identity. It needs:
 | `RUNNER_LABELS` | Comma-separated labels every runner gets; a job is served when all its labels are among them | required |
 | `WARM_RUNNERS` | Slots kept started without a repository | 1 |
 | `MAX_RUNNERS` | Slots at most, warm and assigned | 4 |
+| `SERVE_PUBLIC_REPOS` | `true` serves public repositories too. Their pull requests can come from anyone, and runners have a privileged Docker daemon, so they are left to GitHub's hosted runners, which are free for them | `false` |
 | `LISTEN` | HTTP address for `/webhook`, `/metrics` and `/healthz` | `:8080` |
 
 The Nomad address, token and namespace come from the usual `NOMAD_*`

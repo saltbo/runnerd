@@ -76,6 +76,7 @@ type config struct {
 	webhookSecret []byte
 	labels        []string
 	warm, max     int
+	servePublic   bool
 	listen        string
 }
 
@@ -118,6 +119,13 @@ func loadConfig() (config, error) {
 	c.max = num("MAX_RUNNERS", 4)
 	if c.max < 1 || c.warm > c.max {
 		errs = append(errs, fmt.Errorf("WARM_RUNNERS (%d) must not exceed MAX_RUNNERS (%d), which must be at least 1", c.warm, c.max))
+	}
+	switch v := os.Getenv("SERVE_PUBLIC_REPOS"); v {
+	case "", "false":
+	case "true":
+		c.servePublic = true
+	default:
+		errs = append(errs, fmt.Errorf("SERVE_PUBLIC_REPOS is not true or false: %q", v))
 	}
 	c.listen = os.Getenv("LISTEN")
 	if c.listen == "" {
@@ -169,10 +177,10 @@ func serve(ctx context.Context, log *slog.Logger) error {
 		default:
 		}
 	}
-	poller := &github.Poller{App: app, Demand: demand, Clock: c, Log: log, Polled: wake}
+	poller := &github.Poller{App: app, Demand: demand, Clock: c, Log: log, Polled: wake, ServePublic: cfg.servePublic}
 
 	mux := http.NewServeMux()
-	mux.Handle("POST /webhook", &github.Webhook{Secret: cfg.webhookSecret, Log: log, OnJob: func(j fleet.Job) {
+	mux.Handle("POST /webhook", &github.Webhook{Secret: cfg.webhookSecret, ServePublic: cfg.servePublic, Log: log, OnJob: func(j fleet.Job) {
 		served := demand.Serves(j.Labels)
 		m.Event(j, served)
 		if !served {
