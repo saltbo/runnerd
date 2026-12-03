@@ -1,0 +1,158 @@
+// Package nomad runs the fleet's slots as dispatched instances of a
+// parameterized Nomad job. A slot's assignment lives in a Nomad Variable that
+// the slot's waiter task watches, so a slot needs no route to runnerd.
+package nomad
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/hashicorp/nomad/api"
+
+	"github.com/saltbo/runnerd/internal/fleet"
+)
+
+// RunnerJob is the parameterized job every slot is dispatched from.
+const RunnerJob = "gh-runner"
+
+const (
+	dispatchPrefix = RunnerJob + "/dispatch-"
+	slotsPath      = "nomad/jobs/" + RunnerJob + "/slots/"
+
+	itemRepo       = "repo"
+	itemRunnerName = "runner_name"
+	itemRunnerID   = "runner_id"
+	itemAssignedAt = "assigned_at"
+	// ItemJITConfig holds the runner's just-in-time configuration.
+	ItemJITConfig = "jitconfig"
+)
+
+// SlotPath is the variable that holds a slot's assignment.
+func SlotPath(slotID string) string {
+	return slotsPath + strings.TrimPrefix(slotID, RunnerJob+"/")
+}
+
+// Platform implements fleet.Platform on Nomad.
+type Platform struct {
+	Client *api.Client
+}
+
+// Slots lists the dispatched slots that have not finished, and forgets the
+// assignments of those that have.
+func (p *Platform) Slots(ctx context.Context) ([]fleet.Slot, error) {
+	q := (&api.QueryOptions{Prefix: dispatchPrefix}).WithContext(ctx)
+	jobs, _, err := p.Client.Jobs().List(q)
+	if err != nil {
+		return nil, fmt.Errorf("listing slots: %w", err)
+	}
+	allocs, _, err := p.Client.Allocations().List((&api.QueryOptions{
+		Filter: fmt.Sprintf(`JobID matches "^%s"`, dispatchPrefix),
+	}).WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("listing slot allocations: %w", err)
+	}
+	running := map[string]bool{}
+	for _, a := range allocs {
+		if a.ClientStatus == api.AllocClientStatusRunning {
+			running[a.JobID] = true
+		}
+	}
+	vars, _, err := p.Client.Variables().PrefixList(slotsPath, (&api.QueryOptions{}).WithContext(ctx))
+	if err != nil {
+		return nil, fmt.Errorf("listing slot assignments: %w", err)
+	}
+	assigned := map[string]bool{}
+	for _, v := range vars {
+		assigned[v.Path] = true
+	}
+
+	var out []fleet.Slot
+	live := map[string]bool{}
+	for _, j := range jobs {
+		if j.Status == "dead" {
+			continue
+		}
+		path := SlotPath(j.ID)
+		live[path] = true
+		s := fleet.Slot{ID: j.ID, State: fleet.SlotWarm, Running: running[j.ID], CreatedAt: time.Unix(0, j.SubmitTime)}
+		if assigned[path] {
+			items, _, err := p.Client.Variables().GetVariableItems(path, (&api.QueryOptions{}).WithContext(ctx))
+			if err != nil {
+				return nil, fmt.Errorf("reading the assignment of %s: %w", j.ID, err)
+			}
+			if err := fillAssignment(&s, items); err != nil {
+				return nil, fmt.Errorf("slot %s: %w", j.ID, err)
+			}
+		}
+		out = append(out, s)
+	}
+
+	var errs []error
+	for path := range assigned {
+		if !live[path] {
+			if _, err := p.Client.Variables().Delete(path, (&api.WriteOptions{}).WithContext(ctx)); err != nil {
+				errs = append(errs, fmt.Errorf("forgetting %s: %w", path, err))
+			}
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+func fillAssignment(s *fleet.Slot, items api.VariableItems) error {
+	repo, ok := fleet.ParseRepo(items[itemRepo])
+	if !ok {
+		return fmt.Errorf("assignment names no repository: %q", items[itemRepo])
+	}
+	id, err := strconv.ParseInt(items[itemRunnerID], 10, 64)
+	if err != nil {
+		return fmt.Errorf("assignment has no runner id: %w", err)
+	}
+	at, err := time.Parse(time.RFC3339Nano, items[itemAssignedAt])
+	if err != nil {
+		return fmt.Errorf("assignment has no time: %w", err)
+	}
+	s.State, s.Repo, s.RunnerName, s.RunnerID, s.AssignedAt = fleet.SlotAssigned, repo, items[itemRunnerName], id, at
+	return nil
+}
+
+// Launch dispatches a new slot.
+func (p *Platform) Launch(ctx context.Context) (string, error) {
+	resp, _, err := p.Client.Jobs().DispatchOpts(&api.DispatchOptions{JobID: RunnerJob},
+		(&api.WriteOptions{}).WithContext(ctx))
+	if err != nil {
+		return "", err
+	}
+	return resp.DispatchedJobID, nil
+}
+
+// Assign writes a slot's assignment once; a slot is never assigned twice.
+func (p *Platform) Assign(ctx context.Context, slotID string, a fleet.Assignment) error {
+	v := &api.Variable{
+		Path: SlotPath(slotID),
+		Items: api.VariableItems{
+			itemRepo:       a.Repo.String(),
+			itemRunnerName: a.RunnerName,
+			itemRunnerID:   strconv.FormatInt(a.RunnerID, 10),
+			itemAssignedAt: a.AssignedAt.UTC().Format(time.RFC3339Nano),
+			ItemJITConfig:  a.JITConfig,
+		},
+	}
+	_, _, err := p.Client.Variables().CheckedCreate(v, (&api.WriteOptions{}).WithContext(ctx))
+	return err
+}
+
+// Retire stops a slot and removes its assignment.
+func (p *Platform) Retire(ctx context.Context, slotID string) error {
+	_, _, err := p.Client.Jobs().Deregister(slotID, true, (&api.WriteOptions{}).WithContext(ctx))
+	if err != nil {
+		return fmt.Errorf("stopping %s: %w", slotID, err)
+	}
+	if _, err := p.Client.Variables().Delete(SlotPath(slotID), (&api.WriteOptions{}).WithContext(ctx)); err != nil {
+		return fmt.Errorf("forgetting %s: %w", slotID, err)
+	}
+	return nil
+}

@@ -1,0 +1,214 @@
+package fleet
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Policy is how many slots the fleet keeps and how long it waits for them.
+type Policy struct {
+	// Labels are the runner labels every runner gets; a job is served when all
+	// its labels are among them.
+	Labels []string
+	// Warm is how many unassigned slots are kept ready.
+	Warm int
+	// Max bounds the number of slots, warm and assigned together.
+	Max int
+	// Grace is how long an assigned runner may stay without a job before the
+	// fleet takes it back when nothing in its repository waits any more.
+	Grace time.Duration
+	// Stuck is how long a running, assigned runner may stay without a job
+	// while its repository still has queued jobs, before it is replaced.
+	Stuck time.Duration
+}
+
+// Recorder receives what the controller did, for metrics.
+type Recorder interface {
+	Assigned(repo Repo, warm bool)
+	Launched()
+	Retired(reason string)
+	Slots(warmRunning, warmPending, assigned, busy int)
+}
+
+// Controller converges the slots on the demand. It keeps no state of its own:
+// every pass reads the slots from the platform and the jobs from Demand, so a
+// restart loses nothing.
+type Controller struct {
+	policy   Policy
+	demand   *Demand
+	platform Platform
+	registry Registry
+	clock    Clock
+	names    func() string
+	rec      Recorder
+}
+
+// NewController wires a controller. names returns a fresh runner name suffix.
+func NewController(p Policy, d *Demand, pf Platform, rg Registry, c Clock, names func() string, rec Recorder) *Controller {
+	return &Controller{policy: p, demand: d, platform: pf, registry: rg, clock: c, names: names, rec: rec}
+}
+
+// RunnerPrefix starts the name of every runner the fleet registers.
+const RunnerPrefix = "runnerd-"
+
+// Reconcile makes one pass. It returns every error it met; a failure on one
+// slot does not stop the rest of the pass.
+func (c *Controller) Reconcile(ctx context.Context) error {
+	slots, err := c.platform.Slots(ctx)
+	if err != nil {
+		return fmt.Errorf("listing slots: %w", err)
+	}
+	now := c.clock.Now()
+	snap := c.demand.Snapshot()
+
+	var errs []error
+	var warmRunning, warmPending []Slot
+	idle := map[Repo][]Slot{} // assigned, without a job yet
+	busy := 0
+	for _, s := range slots {
+		switch {
+		case s.State == SlotAssigned && snap.Running[s.RunnerName]:
+			busy++
+		case s.State == SlotAssigned:
+			idle[s.Repo] = append(idle[s.Repo], s)
+		case s.Running:
+			warmRunning = append(warmRunning, s)
+		default:
+			warmPending = append(warmPending, s)
+		}
+	}
+	total := len(slots)
+
+	// Take back assigned runners nobody needs, and replace stuck ones.
+	for repo, list := range idle {
+		// Oldest first: they had the longest chance to take a job.
+		slices.SortFunc(list, func(a, b Slot) int { return a.AssignedAt.Compare(b.AssignedAt) })
+		surplus := len(list) - snap.Queued[repo]
+		var keep []Slot
+		for _, s := range list {
+			age := now.Sub(s.AssignedAt)
+			switch {
+			case surplus > 0 && age > c.policy.Grace:
+				surplus--
+				errs = append(errs, c.retire(ctx, s, "unneeded"))
+				total--
+			case s.Running && age > c.policy.Stuck:
+				errs = append(errs, c.retire(ctx, s, "stuck"))
+				total--
+			default:
+				keep = append(keep, s)
+			}
+		}
+		idle[repo] = keep
+	}
+
+	// Give each repository a runner for every queued job it has no runner for.
+	var unmet []Repo
+	for _, repo := range sortedRepos(snap.Queued) {
+		for need := snap.Queued[repo] - len(idle[repo]); need > 0; need-- {
+			var s Slot
+			warm := true
+			switch {
+			case len(warmRunning) > 0:
+				s, warmRunning = warmRunning[0], warmRunning[1:]
+			case len(warmPending) > 0:
+				s, warmPending = warmPending[0], warmPending[1:]
+				warm = false
+			default:
+				unmet = append(unmet, repo)
+				continue
+			}
+			errs = append(errs, c.assign(ctx, s.ID, repo, warm))
+		}
+	}
+
+	// Launch slots for what the warm ones could not cover, assigned at once.
+	for _, repo := range unmet {
+		if total >= c.policy.Max {
+			break
+		}
+		id, err := c.platform.Launch(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("launching a slot for %s: %w", repo, err))
+			break
+		}
+		total++
+		c.rec.Launched()
+		errs = append(errs, c.assign(ctx, id, repo, false))
+	}
+
+	// Keep the warm pool at its size.
+	warm := len(warmRunning) + len(warmPending)
+	for ; warm < c.policy.Warm && total < c.policy.Max; warm++ {
+		if _, err := c.platform.Launch(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("launching a warm slot: %w", err))
+			break
+		}
+		total++
+		c.rec.Launched()
+		warmPending = append(warmPending, Slot{})
+	}
+	// Shrink it when it is larger, pending slots first: they hold no capacity
+	// yet, and a running one is the faster to hand out.
+	for excess := warm - c.policy.Warm; excess > 0; excess-- {
+		var s Slot
+		if len(warmPending) > 0 && warmPending[0].ID != "" {
+			s, warmPending = warmPending[0], warmPending[1:]
+		} else if len(warmRunning) > 0 {
+			s, warmRunning = warmRunning[0], warmRunning[1:]
+		} else {
+			break
+		}
+		errs = append(errs, c.retire(ctx, s, "surplus"))
+	}
+
+	assigned := 0
+	for _, l := range idle {
+		assigned += len(l)
+	}
+	c.rec.Slots(len(warmRunning), len(warmPending), assigned, busy)
+	return errors.Join(errs...)
+}
+
+func (c *Controller) assign(ctx context.Context, slotID string, repo Repo, warm bool) error {
+	name := RunnerPrefix + c.names()
+	id, jit, err := c.registry.NewRunner(ctx, repo, name, c.policy.Labels)
+	if err != nil {
+		return fmt.Errorf("registering a runner for %s: %w", repo, err)
+	}
+	a := Assignment{Repo: repo, RunnerName: name, RunnerID: id, JITConfig: jit, AssignedAt: c.clock.Now()}
+	if err := c.platform.Assign(ctx, slotID, a); err != nil {
+		// The registration is useless without a slot to run it.
+		return errors.Join(fmt.Errorf("assigning slot %s to %s: %w", slotID, repo, err),
+			c.registry.DeleteRunner(ctx, repo, id))
+	}
+	c.rec.Assigned(repo, warm)
+	return nil
+}
+
+func (c *Controller) retire(ctx context.Context, s Slot, reason string) error {
+	var errs []error
+	if err := c.platform.Retire(ctx, s.ID); err != nil {
+		errs = append(errs, fmt.Errorf("retiring slot %s: %w", s.ID, err))
+	}
+	if s.State == SlotAssigned && s.RunnerID != 0 {
+		if err := c.registry.DeleteRunner(ctx, s.Repo, s.RunnerID); err != nil {
+			errs = append(errs, fmt.Errorf("removing runner %s from %s: %w", s.RunnerName, s.Repo, err))
+		}
+	}
+	c.rec.Retired(reason)
+	return errors.Join(errs...)
+}
+
+func sortedRepos(m map[Repo]int) []Repo {
+	out := make([]Repo, 0, len(m))
+	for r := range m {
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b Repo) int { return strings.Compare(a.String(), b.String()) })
+	return out
+}

@@ -1,0 +1,61 @@
+Feature: Runner supply
+  The fleet keeps a runner ready for every queued job it serves, within its
+  capacity, and takes back runners nobody needs.
+
+  Background:
+    Given a fleet that serves the labels "self-hosted" and "linux"
+    And it keeps 2 warm runners and at most 4 runners in all
+
+  @S1
+  Scenario: A queued job gets a warm runner
+    Given 2 warm runners are ready
+    When a job asking for "self-hosted" is queued in saltbo/keel
+    Then one warm runner becomes a runner for saltbo/keel
+
+  @S2
+  Scenario: Without a warm runner a new one is started for the job
+    Given no warm runner is ready
+    When a job asking for "self-hosted" is queued in saltbo/keel
+    Then a new runner for saltbo/keel is started
+
+  @S3
+  Scenario: The warm pool is refilled after a runner is used
+    Given 2 warm runners are ready
+    When a job is queued and takes one of them
+    Then a new warm runner is started
+
+  @S4
+  Scenario: The fleet stays within its maximum
+    Given 4 runners exist
+    When more jobs are queued than there are runners
+    Then no further runner is started until one finishes
+
+  @S5
+  Scenario: A job asking for labels the fleet lacks is left alone
+    When a job asking for "self-hosted" and "gpu" is queued
+    Then no runner is started for it
+
+  @S6
+  Scenario: A runner nobody needs is taken back
+    Given a runner was made for a job in saltbo/keel
+    When another runner takes that job
+    And the grace period passes
+    Then the unused runner is stopped and unregistered
+
+  @S7
+  Scenario: A runner that does not take its job is replaced
+    Given a running runner for saltbo/keel has not taken a job for longer than the stuck limit
+    And saltbo/keel still has a queued job
+    Then that runner is stopped and a new one is made for the job
+
+  @S8
+  Scenario: A late event does not bring back a finished job
+    Given a job has finished
+    When a delayed "queued" event for it arrives
+    Then no runner is made for it
+
+  @S9
+  Scenario: A missed event is caught up by the next poll
+    Given a job was queued while no event reached the fleet
+    When the fleet polls the repository
+    Then a runner is made for the job

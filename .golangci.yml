@@ -1,0 +1,42 @@
+version: "2"
+linters:
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        # The domain knows GitHub and Nomad only through its ports.
+        fleet:
+          files:
+            - "**/internal/fleet/**"
+          deny:
+            - pkg: github.com/google/go-github
+              desc: the fleet domain must not import the GitHub SDK
+            - pkg: github.com/bradleyfalzon/ghinstallation
+              desc: the fleet domain must not import the GitHub SDK
+            - pkg: github.com/hashicorp/nomad
+              desc: the fleet domain must not import the Nomad SDK
+            - pkg: github.com/prometheus
+              desc: the fleet domain must not import the metrics library
+            - pkg: net/http
+              desc: the fleet domain has no transport
+            - pkg: github.com/saltbo/runnerd/internal/github
+              desc: the fleet domain must not import an adapter
+            - pkg: github.com/saltbo/runnerd/internal/nomad
+              desc: the fleet domain must not import an adapter
+            - pkg: github.com/saltbo/runnerd/internal/metrics
+              desc: the fleet domain must not import an adapter
+        # An adapter never imports another adapter; only main wires them.
+        adapters:
+          files:
+            - "**/internal/github/**"
+            - "**/internal/nomad/**"
+            - "**/internal/metrics/**"
+            - "!$test"
+          deny:
+            - pkg: github.com/saltbo/runnerd/internal/github$
+              desc: adapters do not import each other
+            - pkg: github.com/saltbo/runnerd/internal/nomad$
+              desc: adapters do not import each other
+            - pkg: github.com/saltbo/runnerd/internal/metrics$
+              desc: adapters do not import each other
