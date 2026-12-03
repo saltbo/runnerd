@@ -80,3 +80,10 @@ Feature: Runner supply
     When its slot stops without the fleet, before taking the job
     Then the runner is unregistered
     And a new runner is made for the job
+
+  @S13
+  Scenario: A waiting runner gives way to a queued job when the fleet is full
+    Given 4 runners exist and one of them waits for saltbo/wordkith, which has no queued job
+    When jobs are queued in saltbo/keel that the other runners cannot take
+    Then the runner waiting for saltbo/wordkith is stopped and unregistered
+    And its place goes to a runner for saltbo/keel

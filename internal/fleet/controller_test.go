@@ -351,3 +351,39 @@ func TestSupply_S12_EndedSlotUnregistersItsRunner(t *testing.T) {
 		t.Fatalf("keel's queued job should get another runner, got %+v", assigned)
 	}
 }
+
+func TestSupply_S13_WaitingRunnerYieldsToQueuedJobWhenFull(t *testing.T) {
+	w := hotWorld(t)
+	wordkith := fleet.Repo{Owner: "saltbo", Name: "wordkith"}
+	j := w.queue(wordkith, "self-hosted")
+	j.Status = fleet.JobCompleted
+	w.demand.Observe(j)
+	w.readyWarmPool()
+	w.reconcile()
+	_, assigned := w.slots()
+	if len(assigned) != 1 || assigned[0].Repo != wordkith {
+		t.Fatalf("want one runner primed for wordkith, got %+v", assigned)
+	}
+	primed := assigned[0]
+
+	for range 4 {
+		w.queue(keel, "self-hosted")
+	}
+	w.reconcile()
+	if _, ok := w.platform.Get(primed.ID); ok {
+		t.Fatal("the runner primed for wordkith still holds a slot while keel's jobs wait")
+	}
+	if !containsInt(w.registry.Deleted, primed.RunnerID) {
+		t.Fatal("the yielded runner was not unregistered")
+	}
+	all, _ := w.platform.Slots(context.Background())
+	keelSlots := 0
+	for _, s := range all {
+		if s.Repo == keel {
+			keelSlots++
+		}
+	}
+	if len(all) > 4 || keelSlots != 4 {
+		t.Fatalf("want all 4 slots for keel within the maximum, got %d of %d", keelSlots, len(all))
+	}
+}

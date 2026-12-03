@@ -169,6 +169,18 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		idle[repo] = append(idle[repo], s)
 	}
 
+	// A full fleet makes room for queued jobs by taking back runners beyond
+	// their repository's queue, primed ones among them: a job waiting now
+	// comes before one that may come.
+	for _, repo := range sortedKeys(idle) {
+		for c.policy.Max-total < len(unmet) && len(idle[repo]) > snap.Queued[repo] {
+			last := len(idle[repo]) - 1
+			errs = append(errs, c.retire(ctx, idle[repo][last], "yielded"))
+			idle[repo] = idle[repo][:last]
+			total--
+		}
+	}
+
 	// Launch slots for what the warm ones could not cover, assigned at once.
 	for _, repo := range unmet {
 		if total >= c.policy.Max {
@@ -260,7 +272,9 @@ func (c *Controller) hotRepos(snap Snapshot, now time.Time) []Repo {
 	return out
 }
 
-func sortedRepos(m map[Repo]int) []Repo {
+func sortedRepos(m map[Repo]int) []Repo { return sortedKeys(m) }
+
+func sortedKeys[V any](m map[Repo]V) []Repo {
 	out := make([]Repo, 0, len(m))
 	for r := range m {
 		out = append(out, r)
