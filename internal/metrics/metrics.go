@@ -16,6 +16,7 @@ type Metrics struct {
 	jobWait   prometheus.Histogram
 	reconcile *prometheus.CounterVec
 	events    *prometheus.CounterVec
+	failed    *prometheus.CounterVec
 }
 
 // New registers the metrics with reg.
@@ -44,8 +45,11 @@ func New(reg prometheus.Registerer) *Metrics {
 		events: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "runnerd_webhook_jobs_total", Help: "Workflow job events received, by status.",
 		}, []string{"status"}),
+		failed: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "runnerd_slot_failures_total", Help: "Slot allocations that failed, by the task that failed.",
+		}, []string{"task"}),
 	}
-	reg.MustRegister(m.assigned, m.launched, m.retired, m.slots, m.jobWait, m.reconcile, m.events)
+	reg.MustRegister(m.assigned, m.launched, m.retired, m.slots, m.jobWait, m.reconcile, m.events, m.failed)
 	return m
 }
 
@@ -85,3 +89,6 @@ func (m *Metrics) Event(j fleet.Job, served bool) {
 		m.jobWait.Observe(j.StartedAt.Sub(j.CreatedAt).Seconds())
 	}
 }
+
+// SlotFailed counts a failed slot allocation.
+func (m *Metrics) SlotFailed(task string) { m.failed.WithLabelValues(task).Inc() }

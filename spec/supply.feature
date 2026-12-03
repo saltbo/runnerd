@@ -59,3 +59,17 @@ Feature: Runner supply
     Given a job was queued while no event reached the fleet
     When the fleet polls the repository
     Then a runner is made for the job
+
+  @S10
+  Scenario: A repository with recent jobs keeps a runner waiting for it
+    Given the fleet keeps a repository hot for 15 minutes after its last job
+    And a job in saltbo/keel has just finished
+    When a warm runner is ready
+    Then it becomes a runner for saltbo/keel before any job is queued
+    And the next job queued in saltbo/keel is taken by it
+
+  @S11
+  Scenario: A repository that went quiet gives its waiting runner back
+    Given saltbo/keel has a runner waiting for it
+    When 15 minutes pass without a job in saltbo/keel
+    Then the waiting runner is stopped and unregistered

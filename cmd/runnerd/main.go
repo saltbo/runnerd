@@ -36,6 +36,7 @@ const (
 	reconcileEvery = 5 * time.Second
 	grace          = 30 * time.Second
 	stuck          = 5 * time.Minute
+	hot            = 15 * time.Minute
 )
 
 var version = "dev"
@@ -155,8 +156,11 @@ func serve(ctx context.Context, log *slog.Logger) error {
 	c := clock{}
 	demand := fleet.NewDemand(cfg.labels, c)
 	ctrl := fleet.NewController(fleet.Policy{
-		Labels: cfg.labels, Warm: cfg.warm, Max: cfg.max, Grace: grace, Stuck: stuck,
-	}, demand, &nomad.Platform{Client: nc}, app, c, randomName, m)
+		Labels: cfg.labels, Warm: cfg.warm, Max: cfg.max, Grace: grace, Stuck: stuck, Hot: hot,
+	}, demand, &nomad.Platform{Client: nc, OnFailed: func(slot, task, reason string) {
+		m.SlotFailed(task)
+		log.Error("slot failed", "slot", slot, "task", task, "reason", reason)
+	}}, app, c, randomName, m)
 
 	kick := make(chan struct{}, 1)
 	wake := func() {

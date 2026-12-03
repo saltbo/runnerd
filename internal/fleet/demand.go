@@ -24,6 +24,8 @@ type Demand struct {
 	seen map[int64]time.Time
 	// done holds finished jobs until their tombstone expires.
 	done map[int64]time.Time
+	// active is when each repository last had a served job.
+	active map[Repo]time.Time
 }
 
 // NewDemand serves jobs whose labels are all among labels.
@@ -32,7 +34,7 @@ func NewDemand(labels []string, clock Clock) *Demand {
 	for i, l := range labels {
 		lower[i] = strings.ToLower(l)
 	}
-	return &Demand{labels: lower, clock: clock, jobs: map[int64]Job{}, seen: map[int64]time.Time{}, done: map[int64]time.Time{}}
+	return &Demand{labels: lower, clock: clock, jobs: map[int64]Job{}, seen: map[int64]time.Time{}, done: map[int64]time.Time{}, active: map[Repo]time.Time{}}
 }
 
 // Serves reports whether a runner of this fleet can take a job with these
@@ -60,10 +62,11 @@ func (d *Demand) Observe(j Job) {
 }
 
 func (d *Demand) observeLocked(j Job) {
+	now := d.clock.Now()
+	d.active[j.Repo] = now
 	if _, finished := d.done[j.ID]; finished {
 		return
 	}
-	now := d.clock.Now()
 	if j.Status == JobCompleted {
 		delete(d.jobs, j.ID)
 		delete(d.seen, j.ID)
@@ -120,6 +123,8 @@ type Snapshot struct {
 	Queued map[Repo]int
 	// Running holds the names of runners that have taken a job.
 	Running map[string]bool
+	// Active is when each repository last had a served job.
+	Active map[Repo]time.Time
 }
 
 // Snapshot returns the current demand.
@@ -127,7 +132,10 @@ func (d *Demand) Snapshot() Snapshot {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.expireLocked(d.clock.Now())
-	s := Snapshot{Queued: map[Repo]int{}, Running: map[string]bool{}}
+	s := Snapshot{Queued: map[Repo]int{}, Running: map[string]bool{}, Active: map[Repo]time.Time{}}
+	for r, at := range d.active {
+		s.Active[r] = at
+	}
 	for _, j := range d.jobs {
 		switch j.Status {
 		case JobQueued:
@@ -141,10 +149,18 @@ func (d *Demand) Snapshot() Snapshot {
 	return s
 }
 
+// activeTTL bounds how long a repository's last activity is remembered.
+const activeTTL = 24 * time.Hour
+
 func (d *Demand) expireLocked(now time.Time) {
 	for id, at := range d.done {
 		if now.Sub(at) > tombstoneTTL {
 			delete(d.done, id)
+		}
+	}
+	for r, at := range d.active {
+		if now.Sub(at) > activeTTL {
+			delete(d.active, r)
 		}
 	}
 }

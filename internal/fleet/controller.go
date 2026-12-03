@@ -24,6 +24,9 @@ type Policy struct {
 	// Stuck is how long a running, assigned runner may stay without a job
 	// while its repository still has queued jobs, before it is replaced.
 	Stuck time.Duration
+	// Hot is how long after its last job a repository keeps one runner
+	// registered and waiting for it, so its next job starts at once.
+	Hot time.Duration
 }
 
 // Recorder receives what the controller did, for metrics.
@@ -83,11 +86,19 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 	}
 	total := len(slots)
 
+	hot := c.hotRepos(snap, now)
+	primed := func(r Repo) int {
+		if slices.Contains(hot, r) {
+			return 1
+		}
+		return 0
+	}
+
 	// Take back assigned runners nobody needs, and replace stuck ones.
 	for repo, list := range idle {
 		// Oldest first: they had the longest chance to take a job.
 		slices.SortFunc(list, func(a, b Slot) int { return a.AssignedAt.Compare(b.AssignedAt) })
-		surplus := len(list) - snap.Queued[repo]
+		surplus := len(list) - snap.Queued[repo] - primed(repo)
 		var keep []Slot
 		for _, s := range list {
 			age := now.Sub(s.AssignedAt)
@@ -96,7 +107,7 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 				surplus--
 				errs = append(errs, c.retire(ctx, s, "unneeded"))
 				total--
-			case s.Running && age > c.policy.Stuck:
+			case s.Running && age > c.policy.Stuck && snap.Queued[repo] > 0:
 				errs = append(errs, c.retire(ctx, s, "stuck"))
 				total--
 			default:
@@ -122,8 +133,30 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 				unmet = append(unmet, repo)
 				continue
 			}
-			errs = append(errs, c.assign(ctx, s.ID, repo, warm))
+			if err := c.assign(ctx, s.ID, repo, warm); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			idle[repo] = append(idle[repo], s)
 		}
+	}
+
+	// Prime each hot repository that has no runner waiting beyond its queue,
+	// from running warm slots only: priming never makes anyone wait.
+	for _, repo := range hot {
+		if len(warmRunning) == 0 {
+			break
+		}
+		if len(idle[repo]) > snap.Queued[repo] {
+			continue
+		}
+		var s Slot
+		s, warmRunning = warmRunning[0], warmRunning[1:]
+		if err := c.assign(ctx, s.ID, repo, true); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		idle[repo] = append(idle[repo], s)
 	}
 
 	// Launch slots for what the warm ones could not cover, assigned at once.
@@ -202,6 +235,19 @@ func (c *Controller) retire(ctx context.Context, s Slot, reason string) error {
 	}
 	c.rec.Retired(reason)
 	return errors.Join(errs...)
+}
+
+// hotRepos lists the repositories with a job within the hot period, most
+// recent first.
+func (c *Controller) hotRepos(snap Snapshot, now time.Time) []Repo {
+	var out []Repo
+	for r, at := range snap.Active {
+		if now.Sub(at) < c.policy.Hot {
+			out = append(out, r)
+		}
+	}
+	slices.SortFunc(out, func(a, b Repo) int { return snap.Active[b].Compare(snap.Active[a]) })
+	return out
 }
 
 func sortedRepos(m map[Repo]int) []Repo {

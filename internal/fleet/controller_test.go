@@ -267,3 +267,63 @@ func TestSupply_S9_PollDoesNotDropAnEventThatArrivedDuringIt(t *testing.T) {
 		t.Fatalf("the poll dropped a job reported after it started: queued=%d", got)
 	}
 }
+
+func hotWorld(t *testing.T) *world {
+	w := newWorld(t)
+	n := 0
+	w.ctrl = fleet.NewController(fleet.Policy{Labels: []string{"self-hosted", "linux"}, Warm: 1, Max: 4,
+		Grace: 30 * time.Second, Stuck: 5 * time.Minute, Hot: 15 * time.Minute},
+		w.demand, w.platform, w.registry, w.clock, func() string { n++; return fmt.Sprintf("h%d", n) }, fleettest.Recorder{})
+	return w
+}
+
+func TestSupply_S10_HotRepositoryKeepsARunnerWaiting(t *testing.T) {
+	w := hotWorld(t)
+	j := w.queue(keel, "self-hosted")
+	j.Status = fleet.JobCompleted
+	w.demand.Observe(j)
+
+	w.readyWarmPool() // launches the warm slot and places it
+	w.reconcile()     // primes it for keel
+
+	warm, assigned := w.slots()
+	if len(assigned) != 1 || assigned[0].Repo != keel || !assigned[0].Running {
+		t.Fatalf("want one running runner waiting for keel, got %+v", assigned)
+	}
+	if len(warm) != 1 {
+		t.Fatalf("want the warm pool refilled to 1, got %d", len(warm))
+	}
+
+	primed := assigned[0]
+	next := w.queue(keel, "self-hosted")
+	w.reconcile()
+	if _, assigned = w.slots(); len(assigned) != 1 || assigned[0].ID != primed.ID {
+		t.Fatalf("the primed runner should cover the next job without another assignment, got %+v", assigned)
+	}
+	w.start(next, primed.RunnerName)
+	w.platform.PlaceAll() // the refilled warm slot is running by now
+	w.reconcile()
+	if _, assigned = w.slots(); len(assigned) != 2 {
+		t.Fatalf("once it is busy keel gets a new waiting runner, got %d assigned", len(assigned))
+	}
+}
+
+func TestSupply_S11_QuietRepositoryGivesItsRunnerBack(t *testing.T) {
+	w := hotWorld(t)
+	j := w.queue(keel, "self-hosted")
+	j.Status = fleet.JobCompleted
+	w.demand.Observe(j)
+	w.readyWarmPool()
+	w.reconcile()
+	_, assigned := w.slots()
+	primed := assigned[0]
+
+	w.clock.Advance(16 * time.Minute)
+	w.reconcile()
+	if _, ok := w.platform.Get(primed.ID); ok {
+		t.Fatal("the waiting runner of a quiet repository is still there")
+	}
+	if !containsInt(w.registry.Deleted, primed.RunnerID) {
+		t.Fatal("the waiting runner was not unregistered")
+	}
+}

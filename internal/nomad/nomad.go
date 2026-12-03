@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/nomad/api"
@@ -39,6 +40,11 @@ func SlotPath(slotID string) string {
 // Platform implements fleet.Platform on Nomad.
 type Platform struct {
 	Client *api.Client
+	// OnFailed is told once about each slot allocation that failed, with the
+	// task that failed and why.
+	OnFailed func(slotID, task, reason string)
+
+	reported sync.Map // allocation id -> struct{}
 }
 
 // Slots lists the dispatched slots that have not finished, and forgets the
@@ -57,8 +63,14 @@ func (p *Platform) Slots(ctx context.Context) ([]fleet.Slot, error) {
 	}
 	running := map[string]bool{}
 	for _, a := range allocs {
-		if a.ClientStatus == api.AllocClientStatusRunning {
+		switch a.ClientStatus {
+		case api.AllocClientStatusRunning:
 			running[a.JobID] = true
+		case api.AllocClientStatusFailed:
+			if _, seen := p.reported.LoadOrStore(a.ID, struct{}{}); !seen && p.OnFailed != nil {
+				task, reason := failure(a.TaskStates)
+				p.OnFailed(a.JobID, task, reason)
+			}
 		}
 	}
 	vars, _, err := p.Client.Variables().PrefixList(slotsPath, (&api.QueryOptions{}).WithContext(ctx))
@@ -100,6 +112,19 @@ func (p *Platform) Slots(ctx context.Context) ([]fleet.Slot, error) {
 		}
 	}
 	return out, errors.Join(errs...)
+}
+
+// failure names the failed task of an allocation and its last event.
+func failure(states map[string]*api.TaskState) (string, string) {
+	for name, st := range states {
+		if st.Failed {
+			if n := len(st.Events); n > 0 {
+				return name, st.Events[n-1].DisplayMessage
+			}
+			return name, "failed"
+		}
+	}
+	return "", "failed"
 }
 
 func fillAssignment(s *fleet.Slot, items api.VariableItems) error {
